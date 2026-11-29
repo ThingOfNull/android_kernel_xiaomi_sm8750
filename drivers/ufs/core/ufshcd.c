@@ -3122,6 +3122,14 @@ ufshcd_dev_cmd_completion(struct ufs_hba *hba, struct ufshcd_lrb *lrbp)
 	return err;
 }
 
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+static inline struct completion **ufshcd_dev_cmd_compl_slot(struct ufs_hba *hba)
+{
+	return &hba->dev_cmd.complete;
+}
+#pragma GCC diagnostic pop
+
 static int ufshcd_wait_for_dev_cmd(struct ufs_hba *hba,
 		struct ufshcd_lrb *lrbp, int max_timeout)
 {
@@ -3131,10 +3139,11 @@ static int ufshcd_wait_for_dev_cmd(struct ufs_hba *hba,
 	int err;
 
 retry:
-	time_left = wait_for_completion_timeout(&to_hba_priv(hba)->dev_cmd_compl,
+	time_left = wait_for_completion_timeout(*ufshcd_dev_cmd_compl_slot(hba),
 						time_left);
 
 	if (likely(time_left)) {
+		*ufshcd_dev_cmd_compl_slot(hba) = NULL;
 		err = ufshcd_get_tr_ocs(lrbp, NULL);
 		if (!err)
 			err = ufshcd_dev_cmd_completion(hba, lrbp);
@@ -3148,6 +3157,7 @@ retry:
 			/* successfully cleared the command, retry if needed */
 			if (ufshcd_clear_cmd(hba, lrbp->task_tag) == 0)
 				err = -EAGAIN;
+			*ufshcd_dev_cmd_compl_slot(hba) = NULL;
 			return err;
 		}
 
@@ -3194,6 +3204,7 @@ retry:
 				goto retry;
 			}
 		}
+		*ufshcd_dev_cmd_compl_slot(hba) = NULL;
 	}
 
 	return err;
@@ -3215,6 +3226,7 @@ static int ufshcd_exec_dev_cmd(struct ufs_hba *hba,
 {
 	const u32 tag = hba->reserved_slot;
 	struct ufshcd_lrb *lrbp;
+	struct completion wait;
 	int err;
 
 	/* Protects use of hba->reserved_slot. */
@@ -3222,12 +3234,14 @@ static int ufshcd_exec_dev_cmd(struct ufs_hba *hba,
 
 	down_read(&hba->clk_scaling_lock);
 
+	init_completion(&wait);
 	lrbp = &hba->lrb[tag];
 	lrbp->cmd = NULL;
 	err = ufshcd_compose_dev_cmd(hba, lrbp, cmd_type, tag);
 	if (unlikely(err))
 		goto out;
 
+	*ufshcd_dev_cmd_compl_slot(hba) = &wait;
 	ufshcd_add_query_upiu_trace(hba, UFS_QUERY_SEND, lrbp->ucd_req_ptr);
 	ufshcd_send_command(hba, tag, hba->dev_cmd_queue);
 	err = ufshcd_wait_for_dev_cmd(hba, lrbp, timeout);
@@ -5543,7 +5557,8 @@ void ufshcd_compl_one_cqe(struct ufs_hba *hba, int task_tag,
 			ocs = le32_to_cpu(cqe->status) & MASK_OCS;
 			lrbp->utr_descriptor_ptr->header.ocs = ocs;
 		}
-		complete(&to_hba_priv(hba)->dev_cmd_compl);
+		if (*ufshcd_dev_cmd_compl_slot(hba))
+			complete(*ufshcd_dev_cmd_compl_slot(hba));
 	}
 }
 
@@ -7229,6 +7244,7 @@ static int ufshcd_issue_devman_upiu_cmd(struct ufs_hba *hba,
 {
 	const u32 tag = hba->reserved_slot;
 	struct ufshcd_lrb *lrbp;
+	struct completion wait;
 	int err = 0;
 	u8 upiu_flags;
 
@@ -7236,6 +7252,8 @@ static int ufshcd_issue_devman_upiu_cmd(struct ufs_hba *hba,
 	lockdep_assert_held(&hba->dev_cmd.lock);
 
 	down_read(&hba->clk_scaling_lock);
+
+	init_completion(&wait);
 
 	lrbp = &hba->lrb[tag];
 	lrbp->cmd = NULL;
@@ -7268,6 +7286,7 @@ static int ufshcd_issue_devman_upiu_cmd(struct ufs_hba *hba,
 
 	memset(lrbp->ucd_rsp_ptr, 0, sizeof(struct utp_upiu_rsp));
 
+	*ufshcd_dev_cmd_compl_slot(hba) = &wait;
 	ufshcd_add_query_upiu_trace(hba, UFS_QUERY_SEND, lrbp->ucd_req_ptr);
 	ufshcd_send_command(hba, tag, hba->dev_cmd_queue);
 	/*
@@ -7395,6 +7414,7 @@ int ufshcd_advanced_rpmb_req_handler(struct ufs_hba *hba, struct utp_upiu_req *r
 {
 	const u32 tag = hba->reserved_slot;
 	struct ufshcd_lrb *lrbp;
+	struct completion wait;
 	int err = 0;
 	int result;
 	u8 upiu_flags;
@@ -7405,6 +7425,8 @@ int ufshcd_advanced_rpmb_req_handler(struct ufs_hba *hba, struct utp_upiu_req *r
 	ufshcd_hold(hba);
 	mutex_lock(&hba->dev_cmd.lock);
 	down_read(&hba->clk_scaling_lock);
+
+	init_completion(&wait);
 
 	lrbp = &hba->lrb[tag];
 	lrbp->cmd = NULL;
@@ -7441,6 +7463,7 @@ int ufshcd_advanced_rpmb_req_handler(struct ufs_hba *hba, struct utp_upiu_req *r
 
 	memset(lrbp->ucd_rsp_ptr, 0, sizeof(struct utp_upiu_rsp));
 
+	*ufshcd_dev_cmd_compl_slot(hba) = &wait;
 	ufshcd_send_command(hba, tag, hba->dev_cmd_queue);
 
 	err = ufshcd_wait_for_dev_cmd(hba, lrbp, ADVANCED_RPMB_REQ_TIMEOUT);
