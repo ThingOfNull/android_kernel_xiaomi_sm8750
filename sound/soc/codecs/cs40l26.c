@@ -1501,7 +1501,7 @@ static struct snd_soc_dai_driver cs40l26_dai[] = {
 		.playback = {
 			.stream_name = "ASP Playback",
 			.channels_min = 1,
-			.channels_max = 2,
+			.channels_max = 8,
 			.rates = CS40L26_RATES,
 			.formats = CS40L26_FORMATS,
 		},
